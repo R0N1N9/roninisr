@@ -1,0 +1,21 @@
+{
+  "name": "ronin-isr",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "RONIN-ISR — 100% free, zero-API-key Global Situational Awareness, Orbital Mechanics & Multi-Domain Geospatial Intelligence platform.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "satellite.js": "^5.0.0",
+    "three": "^0.170.0",
+    "topojson-client": "^3.1.0",
+    "world-atlas": "^2.0.2"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RONIN-ISR — Global Situational Awareness &amp; Multi-Domain GEOINT</title>
+    <meta
+      name="description"
+      content="RONIN-ISR is a 100% free, zero-API-key, open-source Global Situational Awareness, SGP4 Orbital Mechanics, and Multi-Domain Geospatial Intelligence platform."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body data-mode="STD">
+    <!-- 3D WebGL Tactical Globe Viewport -->
+    <main id="globe-container" aria-label="3D WebGL Tactical Globe"></main>
+
+    <!-- Top Tactical Command Bar -->
+    <header class="hud-topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">R</div>
+        <div>
+          <h1 class="brand-title">RONIN-ISR</h1>
+          <span class="brand-sub mono">ZERO-KEY MULTI-DOMAIN GEOINT · WAVE 1</span>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <input
+          id="nominatim-search"
+          class="search-input"
+          type="search"
+          placeholder="FLY-TO / GEOCODE (E.G. SUEZ CANAL, KYIV, 35.68,139.69)..."
+          autocomplete="off"
+        />
+        <div id="search-results" class="search-results" role="listbox"></div>
+      </div>
+
+      <div class="topbar-right">
+        <div class="mode-switcher" role="group" aria-label="Optical HUD Mode">
+          <button id="mode-std" class="mode-btn active" data-mode="STD">STD</button>
+          <button id="mode-nvg" class="mode-btn" data-mode="NVG">NVG</button>
+          <button id="mode-flir" class="mode-btn" data-mode="FLIR">FLIR</button>
+          <button id="mode-amb" class="mode-btn" data-mode="AMB">AMB</button>
+        </div>
+
+        <div id="swpc-status" class="swpc-pill mono" title="NOAA SWPC Space Weather (Kp Index & Solar Wind)">
+          <span>SWPC</span>
+          <strong id="swpc-kp">Kp --</strong>
+          <span id="swpc-wind">-- km/s</span>
+        </div>
+
+        <div id="sim-clock" class="utc-clock mono">0000-00-00 00:00:00Z</div>
+      </div>
+    </header>
+
+    <!-- Left Multi-Domain Layer & Orbital Telemetry Rail -->
+    <aside id="left-rail" class="hud-left-rail" aria-label="Intelligence Layers">
+      <div class="rail-scroll">
+        <section>
+          <div class="rail-section-title">
+            <span>INTELLIGENCE LAYERS</span>
+            <button id="btn-refresh-feeds" class="btn-mini" title="Refresh public feeds">SYNC</button>
+          </div>
+          <div class="layer-list">
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="satellites" checked /> SGP4 Satellites</span>
+              <span id="count-satellites" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="earthquakes" checked /> USGS Seismic (M2.5+)</span>
+              <span id="count-earthquakes" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="eonet" checked /> NASA EONET Events</span>
+              <span id="count-eonet" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="aircraft" checked /> OpenSky ADS-B</span>
+              <span id="count-aircraft" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="cables" checked /> Submarine Cables</span>
+              <span id="count-cables" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="kiwisdr" checked /> KiwiSDR HF Nodes</span>
+              <span id="count-kiwisdr" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="graticule" checked /> Lat/Lon Graticule</span>
+              <span class="layer-count">30°</span>
+            </label>
+          </div>
+        </section>
+
+        <section>
+          <div class="rail-section-title">
+            <span>ORBITAL TRACKING LOCK</span>
+            <span id="tle-source" class="muted-note">INIT</span>
+          </div>
+          <select id="sat-selector" class="sat-select" aria-label="Select Satellite to Track">
+            <option value="">Loading SGP4 catalog...</option>
+          </select>
+          <div id="sat-telemetry" class="telemetry-box mono" style="margin-top: 6px;">
+            <div class="telemetry-row"><span>ASSET</span><strong>--</strong></div>
+            <div class="telemetry-row"><span>ALTITUDE</span><span>-- km</span></div>
+            <div class="telemetry-row"><span>VELOCITY</span><span>-- km/s</span></div>
+            <div class="telemetry-row"><span>FOOTPRINT</span><span>-- km R</span></div>
+          </div>
+        </section>
+
+        <section>
+          <div class="rail-section-title"><span>STRATEGIC CHOKEPOINTS</span></div>
+          <div class="chokepoint-grid">
+            <button class="btn-chip btn-jump" data-lat="24.5" data-lon="119.8">TAIWAN STR</button>
+            <button class="btn-chip btn-jump" data-lat="26.56" data-lon="56.25">HORMUZ</button>
+            <button class="btn-chip btn-jump" data-lat="30.58" data-lon="32.27">SUEZ CANAL</button>
+            <button class="btn-chip btn-jump" data-lat="62.5" data-lon="-15.0">GIUK GAP</button>
+            <button class="btn-chip btn-jump" data-lat="9.08" data-lon="-79.68">PANAMA</button>
+            <button class="btn-chip btn-jump" data-lat="1.26" data-lon="103.82">MALACCA</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="rail-section-title"><span>FEED TELEMETRY</span></div>
+          <div id="feed-status-box" class="telemetry-box mono">
+            <div class="telemetry-row"><span>ADS-B ANOM</span><span id="stat-adsb-anom">0</span></div>
+            <div class="telemetry-row"><span>SWPC SCALE</span><span id="stat-swpc-scale">--</span></div>
+            <div class="telemetry-row"><span>HF / GNSS</span><span id="stat-swpc-hf">--</span></div>
+          </div>
+        </section>
+      </div>
+    </aside>
+
+    <!-- Entity Quick Inspector Toast -->
+    <div id="entity-toast" class="entity-toast" role="status"></div>
+
+    <!-- Right Click-Anywhere Target Dossier Drawer -->
+    <aside id="dossier-panel" class="dossier-panel" aria-label="Target Dossier"></aside>
+
+    <!-- Bottom Orbital Time-Warp Bar (-12h to +24h, 1x / 60x / 600x) -->
+    <footer class="hud-timebar">
+      <div class="time-controls">
+        <button id="btn-play-pause" class="btn-chip active" title="Play / Pause Orbital Clock">PAUSE</button>
+        <button id="btn-warp-1" class="btn-mini btn-warp active" data-warp="1">1×</button>
+        <button id="btn-warp-60" class="btn-mini btn-warp" data-warp="60">60×</button>
+        <button id="btn-warp-600" class="btn-mini btn-warp" data-warp="600">600×</button>
+        <button id="btn-time-now" class="btn-mini" title="Reset to Live UTC">LIVE</button>
+      </div>
+
+      <div class="scrubber-wrap">
+        <div class="scrubber-labels mono">
+          <span>-12H</span>
+          <span id="warp-offset-label">OFFSET: +00:00 (LIVE)</span>
+          <span>+24H</span>
+        </div>
+        <input
+          id="time-scrubber"
+          type="range"
+          min="-720"
+          max="1440"
+          step="1"
+          value="0"
+          aria-label="Orbital Time-Warp Scrubber (-12h to +24h)"
+        />
+      </div>
+
+      <div id="cursor-coords" class="cursor-readout mono">CLICK GLOBE FOR DOSSIER</div>
+    </footer>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
