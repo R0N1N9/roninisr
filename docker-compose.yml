@@ -1,0 +1,14 @@
+services:
+  ronin-backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: ./backend/.env
+        required: false
+    volumes:
+      - ronin_duckdb:/app/data
+    restart: unless-stopped
+
+volumes:
+  ronin_duckdb:

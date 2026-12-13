@@ -6,7 +6,7 @@
     <title>RONIN-ISR — Global Situational Awareness &amp; Multi-Domain GEOINT</title>
     <meta
       name="description"
-      content="RONIN-ISR is a 100% free, zero-API-key, open-source Global Situational Awareness, SGP4 Orbital Mechanics, and Multi-Domain Geospatial Intelligence platform."
+      content="RONIN-ISR is a 100% free, open-source Global Situational Awareness, SGP4 Orbital Mechanics, 72h DVR, and Multi-Domain Geospatial Intelligence platform."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -25,7 +25,7 @@
         <div class="brand-mark" aria-hidden="true">R</div>
         <div>
           <h1 class="brand-title">RONIN-ISR</h1>
-          <span class="brand-sub mono">ZERO-KEY MULTI-DOMAIN GEOINT · WAVE 1</span>
+          <span class="brand-sub mono">MULTI-DOMAIN GEOINT · WAVES 1–3</span>
         </div>
       </div>
 
@@ -41,6 +41,11 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btn-backend-status" class="swpc-pill mono" title="Configure Wave 2 FastAPI + DuckDB Backend URL">
+          <span>API</span>
+          <strong id="backend-status-text">STATIC</strong>
+        </button>
+
         <div class="mode-switcher" role="group" aria-label="Optical HUD Mode">
           <button id="mode-std" class="mode-btn active" data-mode="STD">STD</button>
           <button id="mode-nvg" class="mode-btn" data-mode="NVG">NVG</button>
@@ -64,7 +69,7 @@
         <section>
           <div class="rail-section-title">
             <span>INTELLIGENCE LAYERS</span>
-            <button id="btn-refresh-feeds" class="btn-mini" title="Refresh public feeds">SYNC</button>
+            <button id="btn-refresh-feeds" class="btn-mini" title="Refresh public & Wave 2 feeds">SYNC</button>
           </div>
           <div class="layer-list">
             <label class="layer-toggle">
@@ -80,8 +85,24 @@
               <span id="count-eonet" class="layer-count">0</span>
             </label>
             <label class="layer-toggle">
-              <span class="layer-left"><input type="checkbox" data-layer="aircraft" checked /> OpenSky ADS-B</span>
+              <span class="layer-left"><input type="checkbox" data-layer="aircraft" checked /> ADS-B Aviation</span>
               <span id="count-aircraft" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="gpsJam" checked /> GPS Jam Zones (W2)</span>
+              <span id="count-gpsjam" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="vessels" checked /> AIS Maritime (W2)</span>
+              <span id="count-vessels" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="firms" checked /> NASA FIRMS Thermal</span>
+              <span id="count-firms" class="layer-count">0</span>
+            </label>
+            <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="ioda" checked /> IODA Net Outages</span>
+              <span id="count-ioda" class="layer-count">0</span>
             </label>
             <label class="layer-toggle">
               <span class="layer-left"><input type="checkbox" data-layer="cables" checked /> Submarine Cables</span>
@@ -130,8 +151,8 @@
           <div class="rail-section-title"><span>FEED TELEMETRY</span></div>
           <div id="feed-status-box" class="telemetry-box mono">
             <div class="telemetry-row"><span>ADS-B ANOM</span><span id="stat-adsb-anom">0</span></div>
+            <div class="telemetry-row"><span>DARK SHIPS</span><span id="stat-dark-ships">0</span></div>
             <div class="telemetry-row"><span>SWPC SCALE</span><span id="stat-swpc-scale">--</span></div>
-            <div class="telemetry-row"><span>HF / GNSS</span><span id="stat-swpc-hf">--</span></div>
           </div>
         </section>
       </div>
@@ -143,10 +164,14 @@
     <!-- Right Click-Anywhere Target Dossier Drawer -->
     <aside id="dossier-panel" class="dossier-panel" aria-label="Target Dossier"></aside>
 
-    <!-- Bottom Orbital Time-Warp Bar (-12h to +24h, 1x / 60x / 600x) -->
+    <!-- Wave 3 Cross-Domain Entity Graph Modal -->
+    <div id="graph-modal" class="graph-modal" role="dialog" aria-modal="true" aria-label="Cross-Domain Entity Graph"></div>
+
+    <!-- Bottom Orbital Time-Warp & 72h Global DVR Bar -->
     <footer class="hud-timebar">
       <div class="time-controls">
-        <button id="btn-play-pause" class="btn-chip active" title="Play / Pause Orbital Clock">PAUSE</button>
+        <button id="btn-dvr-mode" class="btn-mini" title="Switch between Orbital Sim (-12h/+24h) and Wave 2 72h DuckDB DVR">ORBITAL</button>
+        <button id="btn-play-pause" class="btn-chip active" title="Play / Pause Clock">PAUSE</button>
         <button id="btn-warp-1" class="btn-mini btn-warp active" data-warp="1">1×</button>
         <button id="btn-warp-60" class="btn-mini btn-warp" data-warp="60">60×</button>
         <button id="btn-warp-600" class="btn-mini btn-warp" data-warp="600">600×</button>
@@ -155,9 +180,9 @@
 
       <div class="scrubber-wrap">
         <div class="scrubber-labels mono">
-          <span>-12H</span>
+          <span id="scrubber-min-label">-12H</span>
           <span id="warp-offset-label">OFFSET: +00:00 (LIVE)</span>
-          <span>+24H</span>
+          <span id="scrubber-max-label">+24H</span>
         </div>
         <input
           id="time-scrubber"
@@ -166,7 +191,7 @@
           max="1440"
           step="1"
           value="0"
-          aria-label="Orbital Time-Warp Scrubber (-12h to +24h)"
+          aria-label="Orbital Time-Warp / 72h DVR Scrubber"
         />
       </div>
 

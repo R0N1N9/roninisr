@@ -231,11 +231,16 @@ export class TacticalGlobe {
       earthquakes: new THREE.Group(),
       eonet: new THREE.Group(),
       aircraft: new THREE.Group(),
+      vessels: new THREE.Group(),    // Wave 2 AIS + Dark Vessels
+      firms: new THREE.Group(),      // Wave 2 NASA FIRMS Thermal Hotspots
+      ioda: new THREE.Group(),       // Wave 2 IODA Internet Outages
+      gpsJam: new THREE.Group(),     // Wave 2 ADS-B GPS Jamming Zones
       cables: new THREE.Group(),
       kiwisdr: new THREE.Group(),
       target: new THREE.Group(),
       plume: new THREE.Group(),
-      geodesic: new THREE.Group()
+      geodesic: new THREE.Group(),
+      viewshed: new THREE.Group()    // Wave 3 3D DEM Viewshed
     };
 
     Object.values(this.layers).forEach((g) => this.scene.add(g));
@@ -718,6 +723,142 @@ export class TacticalGlobe {
     });
   }
 
+  /**
+   * Wave 2: Render AIS Maritime Vessels + Dark-Vessel alerts.
+   */
+  setVessels(vessels) {
+    clearGroup(this.layers.vessels);
+    if (!vessels || vessels.length === 0) return;
+    const normalPos = [];
+    for (const v of vessels) {
+      if (v.isDarkVessel) {
+        const m = new THREE.Mesh(
+          new THREE.ConeGeometry(0.012, 0.025, 3),
+          new THREE.MeshBasicMaterial({ color: 0xf43f5e })
+        );
+        m.position.copy(toThreeVec3(v.lat, v.lon, 1.009));
+        m.lookAt(0, 0, 0);
+        m.userData = { pickType: 'vessel', data: v };
+        this.layers.vessels.add(m);
+      } else {
+        const p = latLonToVec3(v.lat, v.lon, 1.006);
+        normalPos.push(p.x, p.y, p.z);
+      }
+    }
+    if (normalPos.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(normalPos, 3));
+      const mat = new THREE.PointsMaterial({ color: 0x06b6d4, size: 0.015, transparent: true, opacity: 0.8 });
+      this.layers.vessels.add(new THREE.Points(geo, mat));
+    }
+  }
+
+  /**
+   * Wave 2: Render NASA FIRMS Thermal Hotspots.
+   */
+  setFirmsHotspots(hotspots) {
+    clearGroup(this.layers.firms);
+    if (!hotspots || hotspots.length === 0) return;
+    const positions = [];
+    for (const h of hotspots) {
+      const p = latLonToVec3(h.lat, h.lon, 1.0055);
+      positions.push(p.x, p.y, p.z);
+      if (h.frp >= 90) {
+        const m = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0085, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0xf97316 })
+        );
+        m.position.set(p.x, p.y, p.z);
+        m.userData = { pickType: 'firms', data: h };
+        this.layers.firms.add(m);
+      }
+    }
+    if (positions.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      const mat = new THREE.PointsMaterial({ color: 0xfb923c, size: 0.018, transparent: true, opacity: 0.88 });
+      this.layers.firms.add(new THREE.Points(geo, mat));
+    }
+  }
+
+  /**
+   * Wave 2: Render Georgia Tech IODA Internet Outage Rings.
+   */
+  setIodaOutages(outages) {
+    clearGroup(this.layers.ioda);
+    for (const o of outages || []) {
+      if (!Number.isFinite(o.lat) || !Number.isFinite(o.lon)) continue;
+      const ringPts = [];
+      for (let i = 0; i <= 28; i++) {
+        const p = destinationPoint(o.lat, o.lon, (i / 28) * 360, 180);
+        ringPts.push(toThreeVec3(p.lat, p.lon, 1.006));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(ringPts);
+      const mat = new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.85 });
+      this.layers.ioda.add(new THREE.Line(geo, mat));
+
+      const dot = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.013, 0),
+        new THREE.MeshBasicMaterial({ color: 0xe879f9 })
+      );
+      dot.position.copy(toThreeVec3(o.lat, o.lon, 1.01));
+      dot.userData = { pickType: 'ioda', data: o };
+      this.layers.ioda.add(dot);
+    }
+  }
+
+  /**
+   * Wave 2: Render ADS-B GPS Jamming / Interference Zones.
+   */
+  setGpsJamZones(zones) {
+    clearGroup(this.layers.gpsJam);
+    for (const z of zones || []) {
+      const ringPts = [];
+      for (let i = 0; i <= 32; i++) {
+        const p = destinationPoint(z.lat, z.lon, (i / 32) * 360, z.radiusKm || 120);
+        ringPts.push(toThreeVec3(p.lat, p.lon, 1.0058));
+      }
+      const geo = new THREE.BufferGeometry().setFromPoints(ringPts);
+      const mat = new THREE.LineBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9 });
+      this.layers.gpsJam.add(new THREE.Line(geo, mat));
+    }
+  }
+
+  /**
+   * Wave 3: Render 3D DEM Viewshed Radial Line-of-Sight Overlay (Green = Visible, Red = Occluded).
+   */
+  setDemViewshed(viewshed) {
+    clearGroup(this.layers.viewshed);
+    if (!viewshed || !viewshed.rays) return;
+
+    const visSegs = [];
+    const occSegs = [];
+    for (const ray of viewshed.rays) {
+      for (const seg of ray.segments) {
+        // Exaggerate terrain elevation slightly for 3D visual relief
+        const r1 = 1.005 + Math.max(0, seg.from.elevM || 0) * 0.000004;
+        const r2 = 1.005 + Math.max(0, seg.to.elevM || 0) * 0.000004;
+        const a = latLonToVec3(seg.from.lat, seg.from.lon, r1);
+        const b = latLonToVec3(seg.to.lat, seg.to.lon, r2);
+        const targetArr = seg.visible ? visSegs : occSegs;
+        targetArr.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      }
+    }
+
+    if (visSegs.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(visSegs, 3));
+      const mat = new THREE.LineBasicMaterial({ color: 0x34d399, transparent: true, opacity: 0.92 });
+      this.layers.viewshed.add(new THREE.LineSegments(geo, mat));
+    }
+    if (occSegs.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(occSegs, 3));
+      const mat = new THREE.LineBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.72 });
+      this.layers.viewshed.add(new THREE.LineSegments(geo, mat));
+    }
+  }
+
   _updatePointerNdc(event) {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
@@ -748,13 +889,16 @@ export class TacticalGlobe {
     this._updatePointerNdc(event);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
-    // Check interactive layers first (satellites, kiwisdr, earthquakes, eonet, aircraft anomalies)
+    // Check interactive layers first
     const interactiveGroups = [
       this.layers.satellites,
       this.layers.kiwisdr,
       this.layers.earthquakes,
       this.layers.eonet,
-      this.layers.aircraft
+      this.layers.aircraft,
+      this.layers.vessels,
+      this.layers.firms,
+      this.layers.ioda
     ].filter((g) => g.visible);
 
     const hits = this.raycaster.intersectObjects(interactiveGroups, true);

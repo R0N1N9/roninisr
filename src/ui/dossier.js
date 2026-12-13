@@ -29,6 +29,10 @@ import {
   reverseGeocodeNominatim
 } from '../engines/feeds.js';
 import { KIWISDR_NODES } from '../data/kiwisdr.js';
+import { SUBMARINE_CABLES } from '../data/cables.js';
+import { fetchSpectralPairs, renderSpectralDiffCanvas } from '../engines/spectral.js';
+import { computeDemViewshed } from '../engines/viewshed.js';
+import { buildCrossDomainGraph } from '../engines/graph.js';
 
 function fmtUtcTime(date) {
   if (!date) return '--:--:--Z';
@@ -53,6 +57,7 @@ export class TargetDossier {
     this.panelEl = panelEl;
     this.callbacks = callbacks;
     this.requestSeq = 0;
+    this.lastContext = {};
     this.state = {
       target: null, // { lat, lon, placeName }
       simDate: new Date(),
@@ -69,6 +74,11 @@ export class TargetDossier {
       pointB: null,
       heightAM: 30,
       heightBM: 10,
+      spectralPairs: null,
+      spectralMode: 'NDVI',
+      spectralStats: null,
+      viewshed: null,
+      viewshedLoading: false,
       loading: { weather: false, stac: false, infra: false }
     };
   }
@@ -76,6 +86,7 @@ export class TargetDossier {
   open(lat, lon, context = {}) {
     const seq = ++this.requestSeq;
     const simDate = context.simDate || new Date();
+    this.lastContext = context;
 
     this.state.target = { lat, lon, placeName: 'Resolving sector...' };
     this.state.simDate = simDate;
@@ -84,6 +95,10 @@ export class TargetDossier {
     this.state.stac = null;
     this.state.infra = null;
     this.state.plumeEnabled = false;
+    this.state.spectralPairs = null;
+    this.state.spectralStats = null;
+    this.state.viewshed = null;
+    this.state.viewshedLoading = false;
     this.state.loading = { weather: true, stac: true, infra: true };
 
     // Instant local calculations (Overpasses, Nearest KiwiSDR, Convergence baseline)
@@ -91,8 +106,9 @@ export class TargetDossier {
     this.state.nearestKiwi = this._findNearestKiwi(lat, lon);
     this.state.convergence = this._computeConvergence(lat, lon, context, null);
 
-    // Clear previous plume on globe
+    // Clear previous plume & viewshed on globe
     this.callbacks.onUpdatePlume?.(null);
+    this.callbacks.onUpdateViewshed?.(null);
 
     this.panelEl.classList.add('open');
     this.render();
@@ -223,6 +239,35 @@ export class TargetDossier {
       factors.push({ label: `Geomagnetic Kp ${kp.toFixed(1)}`, pts });
     }
 
+    // Wave 2: Nearby AIS Dark Vessels (within 350 km)
+    const darkVessels = (context.vessels || []).filter(
+      (v) => v.isDarkVessel && haversineDistanceKm(lat, lon, v.lat, v.lon) <= 350
+    );
+    if (darkVessels.length > 0) {
+      const pts = Math.min(26, darkVessels.length * 16);
+      score += pts;
+      factors.push({ label: `AIS Dark Vessel (${darkVessels.length})`, pts });
+    }
+
+    // Wave 2: Nearby NASA FIRMS Thermal Hotspots (within 200 km)
+    const firmsNear = (context.firms || []).filter(
+      (f) => haversineDistanceKm(lat, lon, f.lat, f.lon) <= 200
+    );
+    if (firmsNear.length > 0) {
+      const pts = Math.min(22, 10 + firmsNear.length * 3);
+      score += pts;
+      factors.push({ label: `FIRMS Thermal (${firmsNear.length} ≤200km)`, pts });
+    }
+
+    // Wave 2: Nearby IODA Internet Outages (within 800 km)
+    const iodaNear = (context.ioda || []).filter(
+      (o) => Number.isFinite(o.lat) && haversineDistanceKm(lat, lon, o.lat, o.lon) <= 800
+    );
+    if (iodaNear.length > 0) {
+      score += 14;
+      factors.push({ label: `IODA Outage (${iodaNear[0].entityCode})`, pts: 14 });
+    }
+
     // Clear Optical EO Window bonus
     if (weather && weather.cloudCoverPct !== null && weather.cloudCoverPct <= 20) {
       score += 6;
@@ -232,6 +277,72 @@ export class TargetDossier {
     score = Math.min(100, score);
     const level = score >= 70 ? 'HIGH' : score >= 40 ? 'ELEVATED' : 'ROUTINE';
     return { score, level, factors };
+  }
+
+  async _runSpectralDiff(mode = null) {
+    if (!this.state.target) return;
+    if (mode) this.state.spectralMode = mode;
+    const seq = this.requestSeq;
+    if (!this.state.spectralPairs) {
+      this.state.spectralStats = { loading: true };
+      this.render();
+      try {
+        this.state.spectralPairs = await fetchSpectralPairs(this.state.target.lat, this.state.target.lon);
+      } catch {
+        this.state.spectralPairs = {};
+      }
+      if (seq !== this.requestSeq) return;
+    }
+    this.state.spectralStats = { loading: false };
+    this.render();
+    const canvas = this.panelEl.querySelector('#spectral-canvas');
+    if (canvas) {
+      const stats = await renderSpectralDiffCanvas(canvas, this.state.spectralPairs, this.state.spectralMode);
+      if (seq !== this.requestSeq) return;
+      this.state.spectralStats = stats;
+      const metaEl = this.panelEl.querySelector('#spectral-stats-line');
+      if (metaEl && stats.ok) {
+        metaEl.textContent = `${stats.mode} MEAN: ${stats.meanIndex.toFixed(2)}${stats.changePct !== null ? ` · ΔCHANGE: ${stats.changePct.toFixed(1)}%` : ' · SINGLE EPOCH'}`;
+      }
+    }
+  }
+
+  async _toggleViewshed() {
+    if (!this.state.target) return;
+    if (this.state.viewshed) {
+      this.state.viewshed = null;
+      this.callbacks.onUpdateViewshed?.(null);
+      this.render();
+      return;
+    }
+    const seq = this.requestSeq;
+    this.state.viewshedLoading = true;
+    this.render();
+    try {
+      const vs = await computeDemViewshed(this.state.target.lat, this.state.target.lon, this.state.heightAM, 25);
+      if (seq !== this.requestSeq) return;
+      this.state.viewshed = vs;
+      this.callbacks.onUpdateViewshed?.(vs);
+    } catch {
+      this.state.viewshed = { error: true };
+    } finally {
+      if (seq === this.requestSeq) {
+        this.state.viewshedLoading = false;
+        this.render();
+      }
+    }
+  }
+
+  _openEntityGraph() {
+    if (!this.state.target) return;
+    const graph = buildCrossDomainGraph(this.state.target, {
+      ...this.lastContext,
+      overpasses: this.state.overpasses,
+      infra: this.state.infra,
+      nearestKiwi: this.state.nearestKiwi,
+      cables: SUBMARINE_CABLES
+    });
+    this.callbacks.onOpenEntityGraph?.(graph);
   }
 
   _togglePlume() {
@@ -682,7 +793,64 @@ export class TargetDossier {
           </div>
         </section>
 
-        <!-- 8. Nearest Public HF Radio Receiver (KiwiSDR/WebSDR) -->
+        <!-- 8. Wave 3: Spectral/SAR Diff, 3D DEM Viewshed & Cross-Domain Graph -->
+        <section class="dossier-section">
+          <div class="section-head">
+            <span>WAVE 3 // SPECTRAL · DEM · GRAPH</span>
+            <button id="btn-open-graph" class="btn-mini active">ENTITY GRAPH</button>
+          </div>
+          <div class="control-row" style="margin-top:0; margin-bottom:8px;">
+            <div class="btn-group">
+              ${['NDVI', 'NDWI', 'NBR', 'SAR']
+                .map(
+                  (m) =>
+                    `<button class="btn-mini btn-spectral-mode ${this.state.spectralMode === m && this.state.spectralPairs ? 'active' : ''}" data-spec="${m}">${m}</button>`
+                )
+                .join('')}
+            </div>
+            <button id="btn-toggle-viewshed" class="btn-mini ${this.state.viewshed && !this.state.viewshed.error ? 'active' : ''}">
+              ${this.state.viewshedLoading ? 'DEM...' : this.state.viewshed && !this.state.viewshed.error ? 'HIDE 3D DEM' : '3D VIEWSHED'}
+            </button>
+          </div>
+          ${
+            this.state.viewshed && !this.state.viewshed.error
+              ? `<div class="metric-grid cols-3" style="margin-bottom:8px;">
+                  <div class="metric-cell">
+                    <span class="metric-label">TERRAIN ELEV</span>
+                    <span class="metric-val mono">${Math.round(this.state.viewshed.centerElevationM)} m</span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-label">PEAK (25KM)</span>
+                    <span class="metric-val mono">${Math.round(this.state.viewshed.maxElevationM)} m</span>
+                  </div>
+                  <div class="metric-cell">
+                    <span class="metric-label">LOS COVERAGE</span>
+                    <span class="metric-val mono">${this.state.viewshed.visiblePct}%</span>
+                  </div>
+                </div>`
+              : this.state.viewshed?.error
+                ? '<div class="muted-note" style="margin-bottom:6px;">DEM elevation fetch unavailable for this sector.</div>'
+                : ''
+          }
+          ${
+            this.state.spectralStats?.loading
+              ? '<div class="loading-row">Fetching Sentinel-2/1 two-epoch STAC pair...</div>'
+              : this.state.spectralPairs
+                ? `<div class="spectral-wrap">
+                    <canvas id="spectral-canvas" width="320" height="120"></canvas>
+                    <div id="spectral-stats-line" class="mono muted-note" style="margin-top:4px;">
+                      ${
+                        this.state.spectralStats?.ok
+                          ? `${this.state.spectralStats.mode} MEAN: ${this.state.spectralStats.meanIndex.toFixed(2)}${this.state.spectralStats.changePct !== null ? ` · ΔCHANGE: ${this.state.spectralStats.changePct.toFixed(1)}%` : ' · SINGLE EPOCH'}`
+                          : 'Rendering false-color spectral index...'
+                      }
+                    </div>
+                  </div>`
+                : '<div class="muted-note">Select NDVI, NDWI, NBR, or SAR to compute Sentinel-2/1 temporal diff.</div>'
+          }
+        </section>
+
+        <!-- 9. Nearest Public HF Radio Receiver (KiwiSDR/WebSDR) -->
         ${
           nearestKiwi
             ? `<section class="dossier-section">
@@ -713,6 +881,12 @@ export class TargetDossier {
     this.panelEl.querySelector('#btn-set-a')?.addEventListener('click', () => this._setGeodesicPoint('A'));
     this.panelEl.querySelector('#btn-set-b')?.addEventListener('click', () => this._setGeodesicPoint('B'));
     this.panelEl.querySelector('#btn-clear-ab')?.addEventListener('click', () => this._clearGeodesic());
+
+    this.panelEl.querySelector('#btn-open-graph')?.addEventListener('click', () => this._openEntityGraph());
+    this.panelEl.querySelector('#btn-toggle-viewshed')?.addEventListener('click', () => this._toggleViewshed());
+    this.panelEl.querySelectorAll('.btn-spectral-mode').forEach((btn) => {
+      btn.addEventListener('click', () => this._runSpectralDiff(btn.dataset.spec));
+    });
 
     this.panelEl.querySelector('#input-ha')?.addEventListener('change', (e) => {
       this.state.heightAM = Math.max(0, Number(e.target.value) || 0);
