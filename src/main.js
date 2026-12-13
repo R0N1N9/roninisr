@@ -29,6 +29,7 @@ import { SUBMARINE_CABLES } from './data/cables.js';
 import { KIWISDR_NODES } from './data/kiwisdr.js';
 import { TargetDossier } from './ui/dossier.js';
 import { openEntityGraphModal } from './ui/graphView.js';
+import { UavHud } from './ui/uavHud.js';
 
 const SETTINGS_KEY = 'ronin_isr_ui_settings_v1';
 
@@ -66,6 +67,9 @@ const state = {
   backendOnline: false,
   dvrMode: false,
   closeupActive: false,
+  uavActive: false,
+  uavTarget: null,
+  prevOpticalMode: 'MI6',
   lastTarget: null,
   playing: true,
   warpFactor: 1,
@@ -80,6 +84,8 @@ const state = {
 const globeContainer = document.getElementById('globe-container');
 const closeupContainer = document.getElementById('closeup-map-container');
 const closeupToolbar = document.getElementById('closeup-toolbar');
+const uavHudEl = document.getElementById('uav-hud');
+const uavModeBtn = document.getElementById('btn-uav-mode');
 const viewModeBtn = document.getElementById('btn-view-mode');
 const dossierPanel = document.getElementById('dossier-panel');
 const graphModalEl = document.getElementById('graph-modal');
@@ -113,6 +119,7 @@ const dossier = new TargetDossier(dossierPanel, {
   },
   onOpenEntityGraph: (graph) => openEntityGraphModal(graphModalEl, graph),
   onOpenCloseUp: (lat, lon) => enterCloseUpMap(lat, lon, 13),
+  onLaunchUav: (lat, lon) => enterUavMode(lat, lon, 'CLOSEUP'),
   onSelectSatelliteId: (satId) => selectSatellite(satId, true)
 });
 
@@ -208,13 +215,111 @@ function enterCloseUpMap(lat, lon, zoom = 12) {
 
 function exitCloseUpMap() {
   if (!state.closeupActive) return;
+  closeupMap.stopUavOrbit();
   const center = closeupMap.getCenter();
   state.closeupActive = false;
   closeupMap.hide();
   closeupToolbar.classList.remove('visible');
   viewModeBtn.textContent = 'CLOSE-UP MAP';
-  globe.flyTo(center.lat, center.lon, 2.05);
+  if (!state.uavActive) globe.flyTo(center.lat, center.lon, 2.05);
 }
+
+// Initialize Predator MQ-9 Thermal ISR HUD
+const uavHud = new UavHud(uavHudEl, {
+  onPolarityChange: (pol) => {
+    document.body.dataset.uav = pol;
+  },
+  onOrbitStateChange: ({ paused, dir }) => {
+    globe.setUavOrbitState({ paused, dir });
+    closeupMap.setUavOrbitState({ paused, dir });
+  },
+  onSwitchView: (mode) => {
+    if (!state.uavTarget) return;
+    enterUavMode(state.uavTarget.lat, state.uavTarget.lon, mode);
+  },
+  onExit: () => exitUavMode()
+});
+
+function enterUavMode(lat, lon, viewMode = 'CLOSEUP') {
+  if (!state.uavActive) {
+    state.prevOpticalMode = document.body.dataset.mode || 'MI6';
+  }
+  state.uavActive = true;
+  state.uavTarget = { lat, lon };
+  state.lastTarget = { lat, lon };
+  uavModeBtn.classList.add('active');
+  uavModeBtn.textContent = 'EXIT MQ-9';
+
+  // Switch to White-Hot Thermal ISR (WHOT)
+  document.body.dataset.uav = uavHud.polarity || 'WHOT';
+  setOpticalMode('FLIR');
+  dossier.close();
+
+  const onTelemetry = (t) => uavHud.updateTelemetry(t);
+
+  if (viewMode === 'CLOSEUP') {
+    globe.stopUavOrbit();
+    state.closeupActive = true;
+    closeupMap.show(lat, lon, 15);
+    closeupMap.setBaseStyle('SAT');
+    closeupToolbar.classList.remove('visible');
+    viewModeBtn.textContent = '3D ORBIT';
+    setTimeout(() => {
+      syncCloseUpLayers();
+      closeupMap.startUavOrbit(lat, lon, {
+        dir: uavHud.dir,
+        paused: uavHud.paused,
+        onTelemetry
+      });
+    }, 120);
+  } else {
+    closeupMap.stopUavOrbit();
+    if (state.closeupActive) {
+      state.closeupActive = false;
+      closeupMap.hide();
+      closeupToolbar.classList.remove('visible');
+      viewModeBtn.textContent = 'CLOSE-UP MAP';
+    }
+    globe.setTargetMarker(lat, lon);
+    globe.startUavOrbit(lat, lon, {
+      dir: uavHud.dir,
+      paused: uavHud.paused,
+      onTelemetry
+    });
+  }
+
+  uavHud.show({ lat, lon, viewMode });
+}
+
+function exitUavMode() {
+  if (!state.uavActive) return;
+  state.uavActive = false;
+  delete document.body.dataset.uav;
+  uavHud.hide();
+  globe.stopUavOrbit();
+  closeupMap.stopUavOrbit();
+  uavModeBtn.classList.remove('active');
+  uavModeBtn.textContent = 'MQ-9 UAV';
+  if (state.closeupActive) {
+    closeupToolbar.classList.add('visible');
+  }
+  setOpticalMode(state.prevOpticalMode || (uiPrefs.theme === 'mi6' ? 'MI6' : 'STD'));
+}
+
+uavModeBtn.addEventListener('click', () => {
+  if (state.uavActive) {
+    exitUavMode();
+  } else {
+    const t = state.lastTarget || (state.closeupActive ? closeupMap.getCenter() : globe.getCameraCenterLatLon());
+    enterUavMode(t.lat, t.lon, 'CLOSEUP');
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && state.uavActive) {
+    exitUavMode();
+  }
+});
 
 // Render static curated datasets immediately
 globe.setSubmarineCables(SUBMARINE_CABLES);

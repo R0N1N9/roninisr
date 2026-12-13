@@ -325,4 +325,72 @@ export class CloseUpMap {
       }
     ).addTo(this.layers.geodesic);
   }
+
+  /**
+   * Predator MQ-9 UAV Close-Up Loiter Orbit on high-res thermal satellite imagery.
+   */
+  startUavOrbit(lat, lon, { dir = 1, paused = false, onTelemetry = null } = {}) {
+    this.stopUavOrbit();
+    if (!this.map) return;
+
+    this.uavState = {
+      lat,
+      lon,
+      angleRad: 0,
+      dir,
+      paused,
+      onTelemetry,
+      lastMs: performance.now(),
+      layer: L.layerGroup().addTo(this.map)
+    };
+
+    // Draw subtle UAV loiter orbit ring around target
+    L.circle([lat, lon], {
+      radius: 950,
+      color: '#ffffff',
+      weight: 1,
+      dashArray: '4 6',
+      opacity: 0.45,
+      fill: false
+    }).addTo(this.uavState.layer);
+
+    const step = () => {
+      if (!this.uavState || !this.visible) return;
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - this.uavState.lastMs) / 1000);
+      this.uavState.lastMs = now;
+
+      if (!this.uavState.paused) {
+        this.uavState.angleRad = (this.uavState.angleRad + dt * 0.25 * this.uavState.dir) % (Math.PI * 2);
+        // Subtle gimbal pan drift around target (~400m radius)
+        const dLat = Math.sin(this.uavState.angleRad) * 0.0032;
+        const dLon = (Math.cos(this.uavState.angleRad) * 0.0032) / Math.max(0.2, Math.cos((this.uavState.lat * Math.PI) / 180));
+        this.map.setView([this.uavState.lat + dLat, this.uavState.lon + dLon], this.map.getZoom(), { animate: false });
+      }
+
+      if (this.uavState.onTelemetry) {
+        const headingDeg = (((this.uavState.angleRad * 180) / Math.PI + (this.uavState.dir > 0 ? 90 : -90)) % 360 + 360) % 360;
+        this.uavState.onTelemetry({ headingDeg, lat: this.uavState.lat, lon: this.uavState.lon });
+      }
+
+      this._uavRaf = requestAnimationFrame(step);
+    };
+
+    this._uavRaf = requestAnimationFrame(step);
+  }
+
+  setUavOrbitState({ paused, dir } = {}) {
+    if (!this.uavState) return;
+    if (typeof paused === 'boolean') this.uavState.paused = paused;
+    if (typeof dir === 'number') this.uavState.dir = dir;
+  }
+
+  stopUavOrbit() {
+    if (this._uavRaf) cancelAnimationFrame(this._uavRaf);
+    this._uavRaf = null;
+    if (this.uavState?.layer && this.map) {
+      this.map.removeLayer(this.uavState.layer);
+    }
+    this.uavState = null;
+  }
 }

@@ -966,14 +966,76 @@ export class TacticalGlobe {
     this.renderer.setSize(w, h);
   }
 
+  /**
+   * Predator MQ-9 UAV Loiter Orbit Mode: orbits camera around target surface point.
+   */
+  startUavOrbit(lat, lon, { dir = 1, paused = false, onTelemetry = null } = {}) {
+    this.flyAnim = null;
+    const targetVec = toThreeVec3(lat, lon, 1.0);
+    const normal = targetVec.clone().normalize();
+    // Construct orthonormal tangent frame (east, north) at target point
+    const worldUp = Math.abs(normal.y) > 0.95 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const east = new THREE.Vector3().crossVectors(worldUp, normal).normalize();
+    const north = new THREE.Vector3().crossVectors(normal, east).normalize();
+
+    this.uavOrbit = {
+      lat,
+      lon,
+      targetVec,
+      normal,
+      east,
+      north,
+      angleRad: 0,
+      dir,
+      paused,
+      onTelemetry,
+      lastFrameMs: performance.now()
+    };
+  }
+
+  setUavOrbitState({ paused, dir } = {}) {
+    if (!this.uavOrbit) return;
+    if (typeof paused === 'boolean') this.uavOrbit.paused = paused;
+    if (typeof dir === 'number') this.uavOrbit.dir = dir;
+  }
+
+  stopUavOrbit() {
+    this.uavOrbit = null;
+    this.controls.target.set(0, 0, 0);
+  }
+
   _animate() {
     if (!this.running) return;
     requestAnimationFrame(() => this._animate());
 
+    const nowMs = performance.now();
     this.earthUniforms.uTime.value = this.clock.getElapsedTime();
 
-    if (this.flyAnim) {
-      const elapsed = performance.now() - this.flyAnim.startTime;
+    if (this.uavOrbit) {
+      const u = this.uavOrbit;
+      const dt = Math.min(0.1, (nowMs - u.lastFrameMs) / 1000);
+      u.lastFrameMs = nowMs;
+      if (!u.paused) {
+        u.angleRad = (u.angleRad + dt * 0.22 * u.dir) % (Math.PI * 2);
+      }
+
+      // Low-altitude oblique Predator orbit around target normal
+      const standOff = 0.26;
+      const altitude = 0.28;
+      const offset = new THREE.Vector3()
+        .addScaledVector(u.east, Math.cos(u.angleRad) * standOff)
+        .addScaledVector(u.north, Math.sin(u.angleRad) * standOff)
+        .addScaledVector(u.normal, altitude);
+
+      this.camera.position.copy(u.targetVec).add(offset);
+      this.controls.target.copy(u.targetVec);
+
+      if (u.onTelemetry) {
+        const headingDeg = (((u.angleRad * 180) / Math.PI + (u.dir > 0 ? 90 : -90)) % 360 + 360) % 360;
+        u.onTelemetry({ headingDeg, lat: u.lat, lon: u.lon });
+      }
+    } else if (this.flyAnim) {
+      const elapsed = nowMs - this.flyAnim.startTime;
       const t = Math.min(1, elapsed / this.flyAnim.durationMs);
       const ease = 1 - Math.pow(1 - t, 3);
       const dirA = this.flyAnim.startPos.clone().normalize();

@@ -25,6 +25,9 @@
     <!-- High-Res Close-Up Satellite & Topographic Map Viewport -->
     <section id="closeup-map-container" aria-label="Close-Up Satellite and Topographic Tactical Map"></section>
 
+    <!-- Predator MQ-9A White-Hot / Black-Hot Thermal ISR HUD Overlay -->
+    <div id="uav-hud" class="uav-hud" aria-label="Predator MQ-9 Thermal ISR HUD"></div>
+
     <!-- Floating Close-Up Map Controls -->
     <div id="closeup-toolbar" class="closeup-toolbar hud-panel-frame" role="toolbar" aria-label="Close-Up Map Layers">
       <button class="btn-mini btn-tile-style active" data-tile="SAT">HI-RES SAT</button>
@@ -55,6 +58,9 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btn-uav-mode" class="btn-chip" title="Launch Predator MQ-9 White-Hot Thermal ISR Orbit Mode">
+          MQ-9 UAV
+        </button>
         <button id="btn-view-mode" class="btn-chip btn-accent" title="Toggle between 3D Orbital Globe and Close-Up Satellite/Topo Map">
           CLOSE-UP MAP
         </button>
