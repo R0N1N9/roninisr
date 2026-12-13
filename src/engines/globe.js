@@ -21,14 +21,16 @@ export const OPTICAL_MODES = {
   STD: 0,
   NVG: 1,
   FLIR: 2,
-  AMB: 3
+  AMB: 3,
+  MI6: 4
 };
 
 const MODE_VECTOR_COLORS = {
   STD: { coast: 0x4cc9f0, border: 0x266480, graticule: 0x163246, cable: 0x0ea5e9 },
   NVG: { coast: 0x4ade80, border: 0x1e6b3a, graticule: 0x0f3b1e, cable: 0x22c55e },
   FLIR: { coast: 0xf8fafc, border: 0x94a3b8, graticule: 0x334155, cable: 0xf97316 },
-  AMB: { coast: 0xfbbf24, border: 0x92600e, graticule: 0x452c07, cable: 0xf59e0b }
+  AMB: { coast: 0xfbbf24, border: 0x92600e, graticule: 0x452c07, cable: 0xf59e0b },
+  MI6: { coast: 0xff3b52, border: 0x8f1d2c, graticule: 0x3b0f18, cable: 0xd4a359 }
 };
 
 const GLOBE_VERTEX_SHADER = /* glsl */ `
@@ -49,10 +51,19 @@ const GLOBE_FRAGMENT_SHADER = /* glsl */ `
   uniform vec3 uSunDir;
   uniform int uMode;
   uniform float uTime;
+  uniform float uTopoContours;
 
   varying vec3 vNormalWorld;
   varying vec3 vPositionWorld;
   varying vec3 vViewDir;
+
+  // Lightweight 3D trigonometric topographic field for iso-contour rings
+  float topoField(vec3 p) {
+    float n = sin(p.x * 7.5 + sin(p.y * 5.2)) * cos(p.z * 7.1 + cos(p.x * 4.3));
+    n += 0.5 * sin(p.y * 13.0 + p.z * 9.0) * cos(p.x * 11.0);
+    n += 0.25 * sin(p.x * 23.0 - p.y * 19.0 + p.z * 21.0);
+    return n;
+  }
 
   void main() {
     vec3 N = normalize(vNormalWorld);
@@ -64,12 +75,15 @@ const GLOBE_FRAGMENT_SHADER = /* glsl */ `
     float twilightBand = exp(-pow(ndl * 7.5, 2.0));
     float fresnel = pow(1.0 - max(dot(N, V), 0.0), 3.0);
 
-    // Subtle ocean specular highlight on sunlit hemisphere
     vec3 H = normalize(L + V);
     float spec = pow(max(dot(N, H), 0.0), 42.0) * smoothstep(0.0, 0.3, ndl) * 0.22;
 
-    // Subtle procedural bathymetric grain
-    float grain = sin(vPositionWorld.x * 48.0) * sin(vPositionWorld.y * 48.0) * sin(vPositionWorld.z * 48.0) * 0.015;
+    float grain = sin(vPositionWorld.x * 48.0) * sin(vPositionWorld.y * 48.0) * sin(vPositionWorld.z * 48.0) * 0.014;
+
+    // Procedural topographic elevation contour lines
+    float topo = topoField(normalize(vPositionWorld));
+    float contourWave = abs(fract(topo * 4.5) - 0.5);
+    float contourLine = (1.0 - smoothstep(0.0, 0.055, contourWave)) * uTopoContours;
 
     vec3 color;
 
@@ -80,6 +94,7 @@ const GLOBE_FRAGMENT_SHADER = /* glsl */ `
       vec3 twilightCol = vec3(0.85, 0.42, 0.16);
       vec3 rimCol = vec3(0.20, 0.65, 0.92);
       color = mix(nightCol, dayCol, dayFactor) + grain;
+      color += vec3(0.18, 0.55, 0.78) * contourLine * 0.14;
       color += twilightCol * twilightBand * 0.18;
       color += vec3(0.55, 0.80, 0.95) * spec;
       color += rimCol * fresnel * (0.28 + 0.30 * dayFactor);
@@ -89,9 +104,9 @@ const GLOBE_FRAGMENT_SHADER = /* glsl */ `
       vec3 dayCol = vec3(0.06, 0.26, 0.10);
       vec3 twilightCol = vec3(0.28, 0.85, 0.38);
       color = mix(nightCol, dayCol, dayFactor) + grain;
+      color += vec3(0.25, 0.85, 0.40) * contourLine * 0.16;
       color += twilightCol * twilightBand * 0.16;
       color += vec3(0.35, 0.95, 0.45) * (spec * 0.7 + fresnel * 0.35);
-      // Subtle phosphor scanline
       float scan = 0.96 + 0.04 * sin(gl_FragCoord.y * 1.6 + uTime * 2.0);
       color *= scan;
     } else if (uMode == 2) {
@@ -104,15 +119,30 @@ const GLOBE_FRAGMENT_SHADER = /* glsl */ `
         ? mix(coldCol, midCol, heat * 2.0)
         : mix(midCol, hotCol, (heat - 0.5) * 2.0);
       color += vec3(0.95, 0.48, 0.15) * twilightBand * 0.14;
+      color += vec3(0.90, 0.92, 0.96) * contourLine * 0.12;
       color += vec3(0.85, 0.90, 0.95) * fresnel * 0.24;
-    } else {
+    } else if (uMode == 3) {
       // AMB — Tactical Amber CRT
       vec3 nightCol = vec3(0.055, 0.032, 0.008);
       vec3 dayCol = vec3(0.25, 0.145, 0.028);
       vec3 twilightCol = vec3(0.95, 0.65, 0.15);
       color = mix(nightCol, dayCol, dayFactor) + grain;
+      color += vec3(0.96, 0.68, 0.20) * contourLine * 0.15;
       color += twilightCol * twilightBand * 0.20;
       color += vec3(1.0, 0.78, 0.30) * (spec * 0.8 + fresnel * 0.34);
+    } else {
+      // MI6 — James Bond Crimson / Gunmetal Topographic Command
+      vec3 nightCol = vec3(0.032, 0.012, 0.018);
+      vec3 dayCol = vec3(0.145, 0.032, 0.048);
+      vec3 twilightCol = vec3(1.0, 0.22, 0.28);
+      vec3 rimCol = vec3(1.0, 0.16, 0.28);
+      color = mix(nightCol, dayCol, dayFactor) + grain;
+      // Subtle animated pulse on topographic elevation rings
+      float pulse = 0.82 + 0.18 * sin(uTime * 1.4 + topo * 3.0);
+      color += vec3(0.92, 0.18, 0.28) * contourLine * (0.24 * pulse);
+      color += twilightCol * twilightBand * 0.26;
+      color += vec3(0.95, 0.65, 0.42) * spec * 0.7;
+      color += rimCol * fresnel * (0.34 + 0.34 * dayFactor);
     }
 
     gl_FragColor = vec4(color, 1.0);
@@ -151,6 +181,7 @@ const ATMOS_FRAGMENT_SHADER = /* glsl */ `
     if (uMode == 1) col = vec3(0.22, 0.92, 0.42);
     else if (uMode == 2) col = vec3(0.82, 0.88, 0.95);
     else if (uMode == 3) col = vec3(0.98, 0.68, 0.18);
+    else if (uMode == 4) col = vec3(1.0, 0.16, 0.28);
 
     gl_FragColor = vec4(col, alpha);
   }
@@ -184,7 +215,7 @@ export class TacticalGlobe {
   constructor(container, callbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
-    this.mode = 'STD';
+    this.mode = 'MI6';
     this.simDate = new Date();
     this.flyAnim = null;
     this.pointerDownPos = { x: 0, y: 0 };
@@ -288,8 +319,9 @@ export class TacticalGlobe {
     const sub = getSubsolarPoint(this.simDate);
     this.earthUniforms = {
       uSunDir: { value: new THREE.Vector3(sub.vec3.x, sub.vec3.y, sub.vec3.z).normalize() },
-      uMode: { value: 0 },
-      uTime: { value: 0 }
+      uMode: { value: 4 },
+      uTime: { value: 0 },
+      uTopoContours: { value: 1.0 }
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: GLOBE_VERTEX_SHADER,
@@ -390,6 +422,15 @@ export class TacticalGlobe {
     this.simDate = date;
     const sub = getSubsolarPoint(date);
     this.earthUniforms.uSunDir.value.set(sub.vec3.x, sub.vec3.y, sub.vec3.z).normalize();
+  }
+
+  setTopoContours(enabled) {
+    this.earthUniforms.uTopoContours.value = enabled ? 1.0 : 0.0;
+  }
+
+  getCameraCenterLatLon() {
+    const p = this.camera.position;
+    return vec3ToLatLon(p.x, p.y, p.z);
   }
 
   setLayerVisibility(layerKey, visible) {

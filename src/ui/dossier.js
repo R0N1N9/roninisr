@@ -562,6 +562,7 @@ export class TargetDossier {
           <div class="dossier-coords mono">${formatCoord(target.lat, target.lon)}</div>
         </div>
         <div class="dossier-header-actions">
+          <button id="btn-zoom-closeup" class="btn-chip" title="Open Close-Up Satellite/Topo Map at Target">CLOSE-UP</button>
           <button id="btn-export-sitrep" class="btn-chip btn-accent" title="Export Markdown SITREP">SITREP .MD</button>
           <button id="btn-close-dossier" class="btn-icon" aria-label="Close dossier">✕</button>
         </div>
@@ -873,6 +874,9 @@ export class TargetDossier {
 
     // Bind events
     this.panelEl.querySelector('#btn-close-dossier')?.addEventListener('click', () => this.close());
+    this.panelEl.querySelector('#btn-zoom-closeup')?.addEventListener('click', () => {
+      if (this.state.target) this.callbacks.onOpenCloseUp?.(this.state.target.lat, this.state.target.lon);
+    });
     this.panelEl.querySelector('#btn-export-sitrep')?.addEventListener('click', () => this._exportSitrep());
     this.panelEl.querySelector('#btn-toggle-plume')?.addEventListener('click', () => this._togglePlume());
     this.panelEl.querySelectorAll('.btn-plume-hrs').forEach((btn) => {

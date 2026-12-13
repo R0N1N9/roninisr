@@ -1,9 +1,11 @@
 /**
  * RONIN-ISR — Waves 1, 2 & 3 Main Application Orchestrator
+ * Includes MI6 Red Topographic theme, Settings persistence, and Close-Up Satellite/Topo Map.
  */
 
 import './styles/main.css';
 import { TacticalGlobe } from './engines/globe.js';
+import { CloseUpMap } from './engines/closeupMap.js';
 import { loadSatelliteCatalog, propagateSatellite, computeGroundTrack } from './engines/orbital.js';
 import {
   fetchUsgsEarthquakes,
@@ -28,6 +30,28 @@ import { KIWISDR_NODES } from './data/kiwisdr.js';
 import { TargetDossier } from './ui/dossier.js';
 import { openEntityGraphModal } from './ui/graphView.js';
 
+const SETTINGS_KEY = 'ronin_isr_ui_settings_v1';
+
+function loadUiSettings() {
+  const defaults = { theme: 'mi6', topo: true, anim: true, tile: 'SAT' };
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    return raw ? { ...defaults, ...JSON.parse(raw) } : defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+function saveUiSettings(prefs) {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+const uiPrefs = loadUiSettings();
+
 const state = {
   satellites: [],
   selectedSatId: null,
@@ -40,9 +64,11 @@ const state = {
   ioda: [],
   spaceWeather: null,
   backendOnline: false,
-  dvrMode: false,      // false = Orbital Sim (-12h/+24h), true = 72h DuckDB DVR (-72h/0)
+  dvrMode: false,
+  closeupActive: false,
+  lastTarget: null,
   playing: true,
-  warpFactor: 1,       // 1x, 60x, 600x
+  warpFactor: 1,
   offsetMinutes: 0,
   simDate: new Date(),
   lastTickMs: performance.now(),
@@ -52,8 +78,12 @@ const state = {
 
 // DOM References
 const globeContainer = document.getElementById('globe-container');
+const closeupContainer = document.getElementById('closeup-map-container');
+const closeupToolbar = document.getElementById('closeup-toolbar');
+const viewModeBtn = document.getElementById('btn-view-mode');
 const dossierPanel = document.getElementById('dossier-panel');
 const graphModalEl = document.getElementById('graph-modal');
+const settingsModalEl = document.getElementById('settings-modal');
 const entityToast = document.getElementById('entity-toast');
 const simClockEl = document.getElementById('sim-clock');
 const cursorCoordsEl = document.getElementById('cursor-coords');
@@ -69,10 +99,20 @@ const dvrModeBtn = document.getElementById('btn-dvr-mode');
 
 // Initialize Target Dossier
 const dossier = new TargetDossier(dossierPanel, {
-  onUpdatePlume: (plume) => globe.setPlumeCone(plume),
-  onUpdateGeodesicArc: (ptA, ptB) => globe.setGeodesicArc(ptA, ptB),
-  onUpdateViewshed: (vs) => globe.setDemViewshed(vs),
+  onUpdatePlume: (plume) => {
+    globe.setPlumeCone(plume);
+    closeupMap.setPlumeCone(plume);
+  },
+  onUpdateGeodesicArc: (ptA, ptB) => {
+    globe.setGeodesicArc(ptA, ptB);
+    closeupMap.setGeodesicArc(ptA, ptB);
+  },
+  onUpdateViewshed: (vs) => {
+    globe.setDemViewshed(vs);
+    closeupMap.setDemViewshed(vs);
+  },
   onOpenEntityGraph: (graph) => openEntityGraphModal(graphModalEl, graph),
+  onOpenCloseUp: (lat, lon) => enterCloseUpMap(lat, lon, 13),
   onSelectSatelliteId: (satId) => selectSatellite(satId, true)
 });
 
@@ -85,10 +125,96 @@ const globe = new TacticalGlobe(globeContainer, {
     hideEntityToast();
     openTargetDossier(lat, lon);
   },
-  onSelectEntity: (entity) => {
-    handleEntitySelection(entity);
-  }
+  onSelectEntity: (entity) => handleEntitySelection(entity)
 });
+
+// Initialize Close-Up High-Res Satellite & Topographic Map
+const closeupMap = new CloseUpMap(closeupContainer, {
+  onHoverCoord: ({ lat, lon }) => {
+    cursorCoordsEl.textContent = formatCoord(lat, lon, 4);
+  },
+  onClickMap: ({ lat, lon }) => {
+    hideEntityToast();
+    openTargetDossier(lat, lon);
+  },
+  onSelectEntity: (entity) => handleEntitySelection(entity)
+});
+
+// Apply Persisted UI Theme / Topo / Animation Settings
+function applyUiSettings() {
+  document.body.dataset.theme = uiPrefs.theme;
+  document.body.dataset.topo = uiPrefs.topo ? 'on' : 'off';
+  document.body.dataset.anim = uiPrefs.anim ? 'on' : 'off';
+
+  const defaultOptical = uiPrefs.theme === 'mi6' ? 'MI6' : 'STD';
+  setOpticalMode(defaultOptical);
+  globe.setTopoContours(uiPrefs.topo);
+  closeupMap.setBaseStyle(uiPrefs.tile);
+
+  // Sync Settings Modal buttons
+  document.querySelectorAll('.btn-set-theme').forEach((b) => {
+    b.classList.toggle('active', b.dataset.theme === uiPrefs.theme);
+  });
+  const topoBtn = document.getElementById('btn-toggle-topo');
+  if (topoBtn) {
+    topoBtn.textContent = uiPrefs.topo ? 'ON' : 'OFF';
+    topoBtn.classList.toggle('active', uiPrefs.topo);
+  }
+  const animBtn = document.getElementById('btn-toggle-anim');
+  if (animBtn) {
+    animBtn.textContent = uiPrefs.anim ? 'ON' : 'OFF';
+    animBtn.classList.toggle('active', uiPrefs.anim);
+  }
+  syncTileButtons(uiPrefs.tile);
+}
+
+function setOpticalMode(mode) {
+  document.body.dataset.mode = mode;
+  globe.setOpticalMode(mode);
+  document.querySelectorAll('.mode-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === mode);
+  });
+}
+
+function syncTileButtons(tileKey) {
+  document.querySelectorAll('.btn-tile-style, .btn-set-tile').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tile === tileKey);
+  });
+}
+
+function syncCloseUpLayers() {
+  if (!state.closeupActive) return;
+  closeupMap.syncData({
+    aircraft: state.aircraft,
+    vessels: state.vessels,
+    earthquakes: state.earthquakes,
+    eonet: state.eonet,
+    firms: state.firms,
+    kiwisdr: KIWISDR_NODES
+  });
+  if (state.lastTarget) {
+    closeupMap.setTargetMarker(state.lastTarget.lat, state.lastTarget.lon);
+  }
+}
+
+function enterCloseUpMap(lat, lon, zoom = 12) {
+  state.closeupActive = true;
+  closeupMap.show(lat, lon, zoom);
+  closeupMap.setBaseStyle(uiPrefs.tile);
+  closeupToolbar.classList.add('visible');
+  viewModeBtn.textContent = '3D ORBIT';
+  setTimeout(syncCloseUpLayers, 80);
+}
+
+function exitCloseUpMap() {
+  if (!state.closeupActive) return;
+  const center = closeupMap.getCenter();
+  state.closeupActive = false;
+  closeupMap.hide();
+  closeupToolbar.classList.remove('visible');
+  viewModeBtn.textContent = 'CLOSE-UP MAP';
+  globe.flyTo(center.lat, center.lon, 2.05);
+}
 
 // Render static curated datasets immediately
 globe.setSubmarineCables(SUBMARINE_CABLES);
@@ -97,7 +223,9 @@ document.getElementById('count-cables').textContent = String(SUBMARINE_CABLES.le
 document.getElementById('count-kiwisdr').textContent = String(KIWISDR_NODES.length);
 
 function openTargetDossier(lat, lon) {
+  state.lastTarget = { lat, lon };
   globe.setTargetMarker(lat, lon);
+  closeupMap.setTargetMarker(lat, lon);
   dossier.open(lat, lon, {
     simDate: state.simDate,
     satellites: state.satellites,
@@ -166,9 +294,11 @@ function handleEntitySelection(entity) {
       `M${q.mag.toFixed(1)} — ${q.place}`,
       `USGS SEISMIC EVENT${q.tsunami ? ' · TSUNAMI FLAG' : ''}`,
       `DEPTH: ${q.depthKm.toFixed(1)} km · ${q.time.toISOString().slice(11, 19)}Z<br/>${formatCoord(q.lat, q.lon, 3)}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN TARGET DOSSIER</button>`
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(q.lat, q.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(q.lat, q.lon, 11));
     return;
   }
 
@@ -178,9 +308,11 @@ function handleEntitySelection(entity) {
       ev.title,
       `NASA EONET · ${ev.category.toUpperCase()}`,
       `UPDATED: ${ev.date.toISOString().slice(0, 10)}<br/>${formatCoord(ev.lat, ev.lon, 3)}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN TARGET DOSSIER</button>`
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(ev.lat, ev.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(ev.lat, ev.lon, 11));
     return;
   }
 
@@ -188,11 +320,13 @@ function handleEntitySelection(entity) {
     const ac = entity.data;
     showEntityToast(
       `${ac.callsign} (${ac.icao24.toUpperCase()})`,
-      `ADS-B ANOMALY · ${ac.originCountry || 'LIVE'}`,
-      `ALT: ${ac.altFt.toLocaleString()} ft · SPD: ${ac.speedKts} kts · SQUAWK: ${ac.squawk || 'N/A'}<br/>${(ac.anomalies || []).join(' · ')}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>`
+      `ADS-B CONTACT · ${ac.originCountry || 'LIVE'}`,
+      `ALT: ${ac.altFt.toLocaleString()} ft · SPD: ${ac.speedKts} kts · SQUAWK: ${ac.squawk || 'N/A'}<br/>${(ac.anomalies || []).join(' · ') || 'NOMINAL TRACK'}`,
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(ac.lat, ac.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(ac.lat, ac.lon, 12));
     return;
   }
 
@@ -202,9 +336,11 @@ function handleEntitySelection(entity) {
       `${v.name} (MMSI ${v.mmsi})`,
       v.isDarkVessel ? 'WAVE 2 // AIS DARK-VESSEL ALERT' : 'AIS MARITIME VESSEL',
       `SOG: ${v.sog.toFixed(1)} kts · COG: ${Math.round(v.cog)}°<br/>${v.darkReason || formatCoord(v.lat, v.lon, 3)}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>`
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(v.lat, v.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(v.lat, v.lon, 12));
     return;
   }
 
@@ -214,9 +350,11 @@ function handleEntitySelection(entity) {
       `Thermal Hotspot — ${Math.round(f.frp)} MW FRP`,
       `NASA FIRMS · ${f.satellite}`,
       `BRIGHTNESS: ${Math.round(f.brightness)} K · ${f.acqDatetime}<br/>${formatCoord(f.lat, f.lon, 3)}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN TARGET DOSSIER</button>`
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">OPEN DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(f.lat, f.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(f.lat, f.lon, 13));
     return;
   }
 
@@ -245,7 +383,10 @@ function selectSatellite(satId, flyToSat = false) {
     const track = computeGroundTrack(sat, state.simDate, 45, 75, 2);
     globe.setSelectedSatelliteOverlay(prop, track);
     updateSatTelemetryBox(prop);
-    if (flyToSat) globe.flyTo(prop.lat, prop.lon, 2.25);
+    if (flyToSat) {
+      if (state.closeupActive) exitCloseUpMap();
+      globe.flyTo(prop.lat, prop.lon, 2.25);
+    }
   }
 }
 
@@ -276,16 +417,14 @@ async function initOrbitalCatalog(forceRefresh = false) {
   if (iss) selectSatellite(iss.id, false);
 }
 
-// Sync Wave 1 Zero-Key Feeds + Wave 2 FastAPI/DuckDB Backend Feeds (if online)
 async function syncAllFeeds() {
   const refreshBtn = document.getElementById('btn-refresh-feeds');
   refreshBtn.textContent = '...';
 
-  // Check Wave 2 Backend health first
   const health = await checkBackendHealth();
   state.backendOnline = Boolean(health && health.status === 'ok');
   backendStatusTextEl.textContent = state.backendOnline ? 'W2 LIVE' : 'STATIC';
-  backendStatusTextEl.style.color = state.backendOnline ? 'var(--ok)' : 'var(--text-secondary)';
+  backendStatusTextEl.style.color = state.backendOnline ? 'var(--ok)' : 'var(--text-muted)';
 
   const [quakesRes, eonetRes, swpcRes] = await Promise.allSettled([
     fetchUsgsEarthquakes(),
@@ -351,7 +490,6 @@ async function syncAllFeeds() {
       document.getElementById('count-ioda').textContent = String(state.ioda.length);
     }
   } else {
-    // Static Wave 1 fallback for ADS-B
     try {
       const adsb = await fetchOpenSkyAircraft({ maxAircraft: 420 });
       state.aircraft = adsb.aircraft;
@@ -367,10 +505,10 @@ async function syncAllFeeds() {
     document.getElementById('count-gpsjam').textContent = 'W2';
   }
 
+  syncCloseUpLayers();
   refreshBtn.textContent = 'SYNC';
 }
 
-// 72h Global DVR Snapshot Loader
 async function syncDvrSnapshotIfNeeded() {
   if (!state.dvrMode || !state.backendOnline) return;
   const now = performance.now();
@@ -387,10 +525,7 @@ async function syncDvrSnapshotIfNeeded() {
   globe.setVessels(state.vessels);
   globe.setFirmsHotspots(state.firms);
   globe.setIodaOutages(state.ioda);
-  document.getElementById('count-aircraft').textContent = String(state.aircraft.length);
-  document.getElementById('count-vessels').textContent = String(state.vessels.length);
-  document.getElementById('count-firms').textContent = String(state.firms.length);
-  document.getElementById('count-ioda').textContent = String(state.ioda.length);
+  syncCloseUpLayers();
 }
 
 function updateWarpLabel() {
@@ -442,28 +577,105 @@ function simulationTick() {
     }
   }
 
-  if (state.dvrMode) {
-    syncDvrSnapshotIfNeeded();
-  }
+  if (state.dvrMode) syncDvrSnapshotIfNeeded();
 }
 
 setInterval(simulationTick, 450);
 
-// Bind UI Controls
+// ============================================================================
+// UI Event Bindings
+// ============================================================================
 
-// Backend URL configuration button
-document.getElementById('btn-backend-status').addEventListener('click', () => {
-  const current = getBackendUrl() || 'http://localhost:8000';
-  const next = window.prompt(
-    'Wave 2 FastAPI + DuckDB Backend URL (leave blank for Static Zero-Key mode):',
-    current
-  );
-  if (next === null) return;
-  setBackendUrl(next);
+// Close-Up Map <-> 3D Orbit View Toggle
+viewModeBtn.addEventListener('click', () => {
+  if (state.closeupActive) {
+    exitCloseUpMap();
+  } else {
+    const target = state.lastTarget || globe.getCameraCenterLatLon();
+    enterCloseUpMap(target.lat, target.lon, state.lastTarget ? 13 : 6);
+  }
+});
+
+document.getElementById('btn-return-orbit').addEventListener('click', exitCloseUpMap);
+
+document.querySelectorAll('.btn-tile-style, .btn-set-tile').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    uiPrefs.tile = btn.dataset.tile;
+    saveUiSettings(uiPrefs);
+    closeupMap.setBaseStyle(uiPrefs.tile);
+    syncTileButtons(uiPrefs.tile);
+  });
+});
+
+// Settings Modal Controls
+document.getElementById('btn-open-settings').addEventListener('click', () => {
+  document.getElementById('input-backend-url').value = getBackendUrl();
+  settingsModalEl.classList.add('visible');
+});
+
+document.getElementById('btn-close-settings').addEventListener('click', () => {
+  settingsModalEl.classList.remove('visible');
+});
+
+settingsModalEl.addEventListener('click', (e) => {
+  if (e.target === settingsModalEl) settingsModalEl.classList.remove('visible');
+});
+
+document.querySelectorAll('.btn-set-theme').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    uiPrefs.theme = btn.dataset.theme;
+    saveUiSettings(uiPrefs);
+    applyUiSettings();
+  });
+});
+
+document.getElementById('btn-toggle-topo').addEventListener('click', () => {
+  uiPrefs.topo = !uiPrefs.topo;
+  saveUiSettings(uiPrefs);
+  applyUiSettings();
+});
+
+document.getElementById('btn-toggle-anim').addEventListener('click', () => {
+  uiPrefs.anim = !uiPrefs.anim;
+  saveUiSettings(uiPrefs);
+  applyUiSettings();
+});
+
+document.getElementById('btn-save-backend').addEventListener('click', () => {
+  const val = document.getElementById('input-backend-url').value;
+  setBackendUrl(val);
+  settingsModalEl.classList.remove('visible');
   syncAllFeeds();
 });
 
-// 72h Global DVR Mode Toggle
+// Optical HUD Modes
+document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => setOpticalMode(btn.dataset.mode));
+});
+
+// Layer Visibility Toggles (synced to both 3D Globe & Close-Up Map)
+document.querySelectorAll('input[data-layer]').forEach((checkbox) => {
+  checkbox.addEventListener('change', () => {
+    globe.setLayerVisibility(checkbox.dataset.layer, checkbox.checked);
+    closeupMap.setLayerVisibility(checkbox.dataset.layer, checkbox.checked);
+  });
+});
+
+// Satellite Dropdown Lock
+satSelectorEl.addEventListener('change', (e) => selectSatellite(e.target.value, true));
+
+// Strategic Chokepoint Quick-Jumps
+document.querySelectorAll('.btn-jump').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const lat = parseFloat(btn.dataset.lat);
+    const lon = parseFloat(btn.dataset.lon);
+    if (state.closeupActive) closeupMap.flyTo(lat, lon, 11);
+    else globe.flyTo(lat, lon, 1.95);
+    openTargetDossier(lat, lon);
+  });
+});
+
+// 72h Global DVR Toggle
 dvrModeBtn.addEventListener('click', () => {
   if (!state.backendOnline && !state.dvrMode) {
     window.alert('Start the Wave 2 FastAPI + DuckDB backend (docker compose up) to unlock 72h Global DVR playback.');
@@ -480,36 +692,6 @@ dvrModeBtn.addEventListener('click', () => {
   scrubberEl.value = '0';
   updateWarpLabel();
   if (!state.dvrMode) syncAllFeeds();
-});
-
-// Optical HUD Modes
-document.querySelectorAll('.mode-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const mode = btn.dataset.mode;
-    document.body.dataset.mode = mode;
-    globe.setOpticalMode(mode);
-    document.querySelectorAll('.mode-btn').forEach((b) => b.classList.toggle('active', b === btn));
-  });
-});
-
-// Layer Visibility Toggles
-document.querySelectorAll('input[data-layer]').forEach((checkbox) => {
-  checkbox.addEventListener('change', () => {
-    globe.setLayerVisibility(checkbox.dataset.layer, checkbox.checked);
-  });
-});
-
-// Satellite Dropdown Lock
-satSelectorEl.addEventListener('change', (e) => selectSatellite(e.target.value, true));
-
-// Strategic Chokepoint Quick-Jumps
-document.querySelectorAll('.btn-jump').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    const lat = parseFloat(btn.dataset.lat);
-    const lon = parseFloat(btn.dataset.lon);
-    globe.flyTo(lat, lon, 1.95);
-    openTargetDossier(lat, lon);
-  });
 });
 
 // Orbital Time-Warp Controls
@@ -609,7 +791,8 @@ function bindSearchClicks() {
       const lon = parseFloat(item.dataset.lon);
       searchResultsEl.classList.remove('visible');
       searchInputEl.value = '';
-      globe.flyTo(lat, lon, 1.9);
+      if (state.closeupActive) closeupMap.flyTo(lat, lon, 13);
+      else globe.flyTo(lat, lon, 1.9);
       openTargetDossier(lat, lon);
     });
   });
@@ -624,6 +807,7 @@ graphModalEl.addEventListener('click', (e) => {
 });
 
 // Boot Sequence
+applyUiSettings();
 initOrbitalCatalog();
 syncAllFeeds();
 simulationTick();

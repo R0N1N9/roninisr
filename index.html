@@ -6,7 +6,7 @@
     <title>RONIN-ISR — Global Situational Awareness &amp; Multi-Domain GEOINT</title>
     <meta
       name="description"
-      content="RONIN-ISR is a 100% free, open-source Global Situational Awareness, SGP4 Orbital Mechanics, 72h DVR, and Multi-Domain Geospatial Intelligence platform."
+      content="RONIN-ISR is a 100% free, open-source Global Situational Awareness, SGP4 Orbital Mechanics, Close-Up Satellite/Topographic Map, and Multi-Domain Geospatial Intelligence platform."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,17 +15,31 @@
       rel="stylesheet"
     />
   </head>
-  <body data-mode="STD">
+  <body data-theme="mi6" data-mode="MI6" data-anim="on" data-topo="on">
+    <!-- Subtle MI6 Vertical Scanline -->
+    <div class="hud-scanline" aria-hidden="true"></div>
+
     <!-- 3D WebGL Tactical Globe Viewport -->
     <main id="globe-container" aria-label="3D WebGL Tactical Globe"></main>
 
+    <!-- High-Res Close-Up Satellite & Topographic Map Viewport -->
+    <section id="closeup-map-container" aria-label="Close-Up Satellite and Topographic Tactical Map"></section>
+
+    <!-- Floating Close-Up Map Controls -->
+    <div id="closeup-toolbar" class="closeup-toolbar hud-panel-frame" role="toolbar" aria-label="Close-Up Map Layers">
+      <button class="btn-mini btn-tile-style active" data-tile="SAT">HI-RES SAT</button>
+      <button class="btn-mini btn-tile-style" data-tile="TOPO">TOPO CONTOUR</button>
+      <button class="btn-mini btn-tile-style" data-tile="DARK">DARK TACTICAL</button>
+      <button id="btn-return-orbit" class="btn-chip btn-accent">3D ORBIT ↗</button>
+    </div>
+
     <!-- Top Tactical Command Bar -->
-    <header class="hud-topbar">
+    <header class="hud-topbar hud-panel-frame">
       <div class="brand-group">
-        <div class="brand-mark" aria-hidden="true">R</div>
+        <div class="brand-mark" aria-hidden="true">07</div>
         <div>
           <h1 class="brand-title">RONIN-ISR</h1>
-          <span class="brand-sub mono">MULTI-DOMAIN GEOINT · WAVES 1–3</span>
+          <span class="brand-sub mono">MI6 MULTI-DOMAIN GEOINT · WAVES 1–3</span>
         </div>
       </div>
 
@@ -34,20 +48,20 @@
           id="nominatim-search"
           class="search-input"
           type="search"
-          placeholder="FLY-TO / GEOCODE (E.G. SUEZ CANAL, KYIV, 35.68,139.69)..."
+          placeholder="FLY-TO / GEOCODE (E.G. LONDON, SUEZ, 35.68,139.69)..."
           autocomplete="off"
         />
         <div id="search-results" class="search-results" role="listbox"></div>
       </div>
 
       <div class="topbar-right">
-        <button id="btn-backend-status" class="swpc-pill mono" title="Configure Wave 2 FastAPI + DuckDB Backend URL">
-          <span>API</span>
-          <strong id="backend-status-text">STATIC</strong>
+        <button id="btn-view-mode" class="btn-chip btn-accent" title="Toggle between 3D Orbital Globe and Close-Up Satellite/Topo Map">
+          CLOSE-UP MAP
         </button>
 
         <div class="mode-switcher" role="group" aria-label="Optical HUD Mode">
-          <button id="mode-std" class="mode-btn active" data-mode="STD">STD</button>
+          <button id="mode-mi6" class="mode-btn active" data-mode="MI6">MI6</button>
+          <button id="mode-std" class="mode-btn" data-mode="STD">STD</button>
           <button id="mode-nvg" class="mode-btn" data-mode="NVG">NVG</button>
           <button id="mode-flir" class="mode-btn" data-mode="FLIR">FLIR</button>
           <button id="mode-amb" class="mode-btn" data-mode="AMB">AMB</button>
@@ -59,12 +73,16 @@
           <span id="swpc-wind">-- km/s</span>
         </div>
 
+        <button id="btn-open-settings" class="btn-icon" title="HUD Theme, Topographic & System Settings" aria-label="Open Settings">
+          ⚙
+        </button>
+
         <div id="sim-clock" class="utc-clock mono">0000-00-00 00:00:00Z</div>
       </div>
     </header>
 
     <!-- Left Multi-Domain Layer & Orbital Telemetry Rail -->
-    <aside id="left-rail" class="hud-left-rail" aria-label="Intelligence Layers">
+    <aside id="left-rail" class="hud-left-rail hud-panel-frame" aria-label="Intelligence Layers">
       <div class="rail-scroll">
         <section>
           <div class="rail-section-title">
@@ -148,7 +166,10 @@
         </section>
 
         <section>
-          <div class="rail-section-title"><span>FEED TELEMETRY</span></div>
+          <div class="rail-section-title">
+            <span>FEED TELEMETRY</span>
+            <span id="backend-status-text" class="mono muted-note">STATIC</span>
+          </div>
           <div id="feed-status-box" class="telemetry-box mono">
             <div class="telemetry-row"><span>ADS-B ANOM</span><span id="stat-adsb-anom">0</span></div>
             <div class="telemetry-row"><span>DARK SHIPS</span><span id="stat-dark-ships">0</span></div>
@@ -159,16 +180,80 @@
     </aside>
 
     <!-- Entity Quick Inspector Toast -->
-    <div id="entity-toast" class="entity-toast" role="status"></div>
+    <div id="entity-toast" class="entity-toast hud-panel-frame" role="status"></div>
 
     <!-- Right Click-Anywhere Target Dossier Drawer -->
-    <aside id="dossier-panel" class="dossier-panel" aria-label="Target Dossier"></aside>
+    <aside id="dossier-panel" class="dossier-panel hud-panel-frame" aria-label="Target Dossier"></aside>
 
     <!-- Wave 3 Cross-Domain Entity Graph Modal -->
     <div id="graph-modal" class="graph-modal" role="dialog" aria-modal="true" aria-label="Cross-Domain Entity Graph"></div>
 
+    <!-- System & Visual Settings Modal -->
+    <div id="settings-modal" class="settings-modal" role="dialog" aria-modal="true" aria-label="HUD and System Settings">
+      <div class="modal-card settings-card hud-panel-frame">
+        <div class="dossier-header">
+          <div>
+            <div class="dossier-eyebrow">Q-BRANCH // SYSTEM CONFIGURATION</div>
+            <h2 class="dossier-title">HUD &amp; Tactical Display Settings</h2>
+          </div>
+          <button id="btn-close-settings" class="btn-icon" aria-label="Close settings">✕</button>
+        </div>
+        <div class="settings-body">
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>UI THEME PRESET</strong>
+              <span>Switch between MI6 Red Topographic (007) and Classic Tactical Slate</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn-mini btn-set-theme active" data-theme="mi6">MI6 RED</button>
+              <button class="btn-mini btn-set-theme" data-theme="slate">SLATE</button>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>TOPOGRAPHIC CONTOURS</strong>
+              <span>Render procedural elevation contours on 3D globe &amp; HUD backdrop</span>
+            </div>
+            <button id="btn-toggle-topo" class="btn-mini active">ON</button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>TACTICAL ANIMATIONS</strong>
+              <span>Radar reticle spin, scanline sweep &amp; topographic contour drift</span>
+            </div>
+            <button id="btn-toggle-anim" class="btn-mini active">ON</button>
+          </div>
+
+          <div class="setting-row">
+            <div class="setting-label">
+              <strong>CLOSE-UP MAP IMAGERY</strong>
+              <span>Default tile layer when zooming into street/building close-up view</span>
+            </div>
+            <div class="btn-group">
+              <button class="btn-mini btn-set-tile active" data-tile="SAT">SAT</button>
+              <button class="btn-mini btn-set-tile" data-tile="TOPO">TOPO</button>
+              <button class="btn-mini btn-set-tile" data-tile="DARK">DARK</button>
+            </div>
+          </div>
+
+          <div class="setting-row" style="flex-direction: column; align-items: stretch;">
+            <div class="setting-label">
+              <strong>WAVE 2 FASTAPI + DUCKDB BACKEND URL</strong>
+              <span>Optional local/remote collector URL for 72h DVR, AIS &amp; GPS Jamming</span>
+            </div>
+            <div style="display:flex; gap:6px; margin-top:6px;">
+              <input id="input-backend-url" class="search-input" type="url" placeholder="http://localhost:8000 (blank = static mode)" />
+              <button id="btn-save-backend" class="btn-chip btn-accent">SAVE</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <!-- Bottom Orbital Time-Warp & 72h Global DVR Bar -->
-    <footer class="hud-timebar">
+    <footer class="hud-timebar hud-panel-frame">
       <div class="time-controls">
         <button id="btn-dvr-mode" class="btn-mini" title="Switch between Orbital Sim (-12h/+24h) and Wave 2 72h DuckDB DVR">ORBITAL</button>
         <button id="btn-play-pause" class="btn-chip active" title="Play / Pause Clock">PAUSE</button>

@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "leaflet": "^1.9.4",
     "satellite.js": "^5.0.0",
     "three": "^0.170.0",
     "topojson-client": "^3.1.0",
