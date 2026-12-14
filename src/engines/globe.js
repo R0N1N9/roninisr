@@ -264,7 +264,8 @@ export class TacticalGlobe {
       aircraft: new THREE.Group(),
       vessels: new THREE.Group(),    // Wave 2 AIS + Dark Vessels
       firms: new THREE.Group(),      // Wave 2 NASA FIRMS Thermal Hotspots
-      ioda: new THREE.Group(),       // Wave 2 IODA Internet Outages
+      ioda: new THREE.Group(),       // Real-Time IODA Internet Outages
+      digitalNet: new THREE.Group(), // Live Digital IXP Backbone & Packet Pulses
       gpsJam: new THREE.Group(),     // Wave 2 ADS-B GPS Jamming Zones
       cables: new THREE.Group(),
       kiwisdr: new THREE.Group(),
@@ -273,6 +274,10 @@ export class TacticalGlobe {
       geodesic: new THREE.Group(),
       viewshed: new THREE.Group()    // Wave 3 3D DEM Viewshed
     };
+
+    this.digitalPackets = [];
+    this.severedLines = [];
+    this.outageShockwaves = [];
 
     Object.values(this.layers).forEach((g) => this.scene.add(g));
 
@@ -823,28 +828,108 @@ export class TacticalGlobe {
   }
 
   /**
-   * Wave 2: Render Georgia Tech IODA Internet Outage Rings.
+   * Real-Time Georgia Tech IODA Internet Outage Rings & Animated Blackout Shockwaves.
    */
   setIodaOutages(outages) {
     clearGroup(this.layers.ioda);
+    this.outageShockwaves = [];
     for (const o of outages || []) {
       if (!Number.isFinite(o.lat) || !Number.isFinite(o.lon)) continue;
-      const ringPts = [];
-      for (let i = 0; i <= 28; i++) {
-        const p = destinationPoint(o.lat, o.lon, (i / 28) * 360, 180);
-        ringPts.push(toThreeVec3(p.lat, p.lon, 1.006));
+      const isCrit = o.level === 'critical';
+      const color = isCrit ? 0xff2a42 : 0xe879f9;
+
+      // Static inner beacon + expanding shockwave ring
+      const baseRingPts = [];
+      for (let i = 0; i <= 32; i++) {
+        const p = destinationPoint(o.lat, o.lon, (i / 32) * 360, isCrit ? 220 : 150);
+        baseRingPts.push(toThreeVec3(p.lat, p.lon, 1.007));
       }
-      const geo = new THREE.BufferGeometry().setFromPoints(ringPts);
-      const mat = new THREE.LineBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.85 });
-      this.layers.ioda.add(new THREE.Line(geo, mat));
+      const ringLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(baseRingPts),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 })
+      );
+      this.layers.ioda.add(ringLine);
+      this.outageShockwaves.push({
+        line: ringLine,
+        phase: Math.random() * Math.PI * 2,
+        speed: isCrit ? 2.4 : 1.5
+      });
 
       const dot = new THREE.Mesh(
-        new THREE.OctahedronGeometry(0.013, 0),
-        new THREE.MeshBasicMaterial({ color: 0xe879f9 })
+        new THREE.OctahedronGeometry(isCrit ? 0.017 : 0.013, 0),
+        new THREE.MeshBasicMaterial({ color })
       );
-      dot.position.copy(toThreeVec3(o.lat, o.lon, 1.01));
+      dot.position.copy(toThreeVec3(o.lat, o.lon, 1.012));
       dot.userData = { pickType: 'ioda', data: o };
       this.layers.ioda.add(dot);
+    }
+  }
+
+  /**
+   * Real-Time Global Digital Backbone (IXP Mesh + Live Data Packets + Severed Outage Links).
+   */
+  setDigitalBackbone(backbone) {
+    clearGroup(this.layers.digitalNet);
+    this.digitalPackets = [];
+    this.severedLines = [];
+    if (!backbone) return;
+
+    // 1. IXP Nodes
+    for (const node of backbone.nodes || []) {
+      const color =
+        node.status === 'SEVERED' ? 0xff2a42 : node.status === 'DEGRADED' ? 0xf59e0b : 0x38bdf8;
+      const m = new THREE.Mesh(
+        new THREE.SphereGeometry(node.status === 'HEALTHY' ? 0.008 : 0.012, 8, 8),
+        new THREE.MeshBasicMaterial({ color })
+      );
+      m.position.copy(toThreeVec3(node.lat, node.lon, 1.007));
+      m.userData = { pickType: 'ixp', data: node };
+      this.layers.digitalNet.add(m);
+    }
+
+    // 2. Digital Backbone Interconnects
+    for (const link of backbone.links || []) {
+      const path = greatCirclePath(link.from.lat, link.from.lon, link.to.lat, link.to.lon, 36);
+      const pts = path.map((p, i) => {
+        const t = i / (path.length - 1);
+        const lift = Math.sin(t * Math.PI) * 0.042;
+        return toThreeVec3(p.lat, p.lon, 1.005 + lift);
+      });
+
+      if (link.status === 'SEVERED') {
+        // Visibly fractured link: split into two broken halves with a glowing gap in the middle!
+        const halfA = pts.slice(0, 15);
+        const halfB = pts.slice(21);
+        [halfA, halfB].forEach((segPts) => {
+          const mat = new THREE.LineBasicMaterial({ color: 0xff2a42, transparent: true, opacity: 0.9 });
+          const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(segPts), mat);
+          this.layers.digitalNet.add(line);
+          this.severedLines.push({ mat, phase: Math.random() * 6.28, severity: 'SEVERED' });
+        });
+      } else if (link.status === 'DEGRADED') {
+        const mat = new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.78 });
+        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat);
+        this.layers.digitalNet.add(line);
+        this.severedLines.push({ mat, phase: Math.random() * 6.28, severity: 'DEGRADED' });
+      } else {
+        const mat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.32 });
+        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), mat);
+        this.layers.digitalNet.add(line);
+
+        // Animated live data-packet pulse streaming along healthy digital link
+        const pkt = new THREE.Mesh(
+          new THREE.SphereGeometry(0.0065, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+        );
+        pkt.position.copy(pts[0]);
+        this.layers.digitalNet.add(pkt);
+        this.digitalPackets.push({
+          mesh: pkt,
+          pts,
+          t: Math.random(),
+          speed: 0.14 + Math.random() * 0.16
+        });
+      }
     }
   }
 
@@ -939,7 +1024,8 @@ export class TacticalGlobe {
       this.layers.aircraft,
       this.layers.vessels,
       this.layers.firms,
-      this.layers.ioda
+      this.layers.ioda,
+      this.layers.digitalNet
     ].filter((g) => g.visible);
 
     const hits = this.raycaster.intersectObjects(interactiveGroups, true);
@@ -1047,6 +1133,27 @@ export class TacticalGlobe {
       this.camera.position.copy(curDir.multiplyScalar(r));
       this.camera.lookAt(0, 0, 0);
       if (t >= 1) this.flyAnim = null;
+    }
+
+    // Animate live digital backbone data packets, severed link flicker, and outage shockwaves
+    const elapsedSec = this.earthUniforms.uTime.value;
+    if (this.layers.digitalNet.visible) {
+      for (const p of this.digitalPackets) {
+        p.t = (p.t + 0.0045 * p.speed * 5.0) % 1;
+        const idx = Math.min(p.pts.length - 1, Math.floor(p.t * (p.pts.length - 1)));
+        p.mesh.position.copy(p.pts[idx]);
+      }
+      for (const s of this.severedLines) {
+        const freq = s.severity === 'SEVERED' ? 9.0 : 4.0;
+        const flicker = 0.25 + 0.75 * Math.abs(Math.sin(elapsedSec * freq + s.phase));
+        s.mat.opacity = flicker;
+      }
+    }
+    if (this.layers.ioda.visible) {
+      for (const sw of this.outageShockwaves) {
+        const wave = 0.2 + 0.8 * Math.abs(Math.sin(elapsedSec * sw.speed + sw.phase));
+        sw.line.material.opacity = wave;
+      }
     }
 
     this.controls.update();

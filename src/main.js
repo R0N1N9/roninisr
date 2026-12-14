@@ -30,6 +30,11 @@ import { KIWISDR_NODES } from './data/kiwisdr.js';
 import { TargetDossier } from './ui/dossier.js';
 import { openEntityGraphModal } from './ui/graphView.js';
 import { UavHud } from './ui/uavHud.js';
+import {
+  fetchLiveIodaOutages,
+  generateBlackoutDrillOutages,
+  evaluateDigitalBackbone
+} from './engines/cyber.js';
 
 const SETTINGS_KEY = 'ronin_isr_ui_settings_v1';
 
@@ -63,6 +68,8 @@ const state = {
   vessels: [],
   firms: [],
   ioda: [],
+  liveIoda: [],
+  blackoutDrill: false,
   spaceWeather: null,
   backendOnline: false,
   dvrMode: false,
@@ -469,9 +476,23 @@ function handleEntitySelection(entity) {
       `${o.entityName} (${o.entityCode})`,
       `IODA INTERNET OUTAGE · ${o.datasource.toUpperCase()}`,
       `SEVERITY: ${o.level.toUpperCase()} · SCORE: ${o.score.toFixed(1)}<br/>${formatCoord(o.lat, o.lon, 2)}`,
-      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>`
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>
+       <button id="toast-closeup-btn" class="btn-chip">CLOSE-UP</button>`
     );
     entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(o.lat, o.lon));
+    entityToast.querySelector('#toast-closeup-btn')?.addEventListener('click', () => enterCloseUpMap(o.lat, o.lon, 9));
+    return;
+  }
+
+  if (entity.pickType === 'ixp' && entity.data) {
+    const n = entity.data;
+    showEntityToast(
+      n.name,
+      `GLOBAL IXP BACKBONE · ${n.status}`,
+      `COUNTRY: ${n.cc} · ${formatCoord(n.lat, n.lon, 2)}${n.outage ? `<br/>ALERT: ${n.outage.entityName}` : '<br/>BGP PEERING NOMINAL'}`,
+      `<button id="toast-dossier-btn" class="btn-chip btn-accent">SECTOR DOSSIER</button>`
+    );
+    entityToast.querySelector('#toast-dossier-btn')?.addEventListener('click', () => openTargetDossier(n.lat, n.lon));
   }
 }
 
@@ -589,10 +610,8 @@ async function syncAllFeeds() {
       document.getElementById('count-firms').textContent = String(state.firms.length);
     }
 
-    if (iodaW2) {
-      state.ioda = iodaW2.outages || [];
-      globe.setIodaOutages(state.ioda);
-      document.getElementById('count-ioda').textContent = String(state.ioda.length);
+    if (iodaW2 && Array.isArray(iodaW2.outages) && iodaW2.outages.length > 0) {
+      state.liveIoda = iodaW2.outages;
     }
   } else {
     try {
@@ -606,13 +625,81 @@ async function syncAllFeeds() {
     }
     document.getElementById('count-vessels').textContent = 'W2';
     document.getElementById('count-firms').textContent = 'W2';
-    document.getElementById('count-ioda').textContent = 'W2';
     document.getElementById('count-gpsjam').textContent = 'W2';
   }
 
+  // Always fetch live zero-key Georgia Tech IODA v2 outages directly if not already loaded from Wave 2
+  if (!state.backendOnline || state.liveIoda.length === 0) {
+    try {
+      state.liveIoda = await fetchLiveIodaOutages(12);
+    } catch {
+      // keep existing liveIoda
+    }
+  }
+
+  applyCyberNetworkState();
   syncCloseUpLayers();
   refreshBtn.textContent = 'SYNC';
 }
+
+function applyCyberNetworkState() {
+  const combined = state.blackoutDrill
+    ? [...generateBlackoutDrillOutages(), ...state.liveIoda]
+    : [...state.liveIoda];
+  state.ioda = combined;
+
+  const backbone = evaluateDigitalBackbone(combined);
+  globe.setIodaOutages(combined);
+  globe.setDigitalBackbone(backbone);
+
+  document.getElementById('count-ioda').textContent = String(combined.length);
+  document.getElementById('count-digitalnet').textContent = String(backbone.links.length);
+  const sevEl = document.getElementById('stat-severed-links');
+  if (sevEl) {
+    sevEl.textContent = `${backbone.severedCount} CUT · ${backbone.degradedCount} DEG`;
+    sevEl.style.color = backbone.severedCount > 0 ? '#ff2a42' : 'var(--ok)';
+  }
+
+  const feedEl = document.getElementById('cyber-outage-feed');
+  if (!feedEl) return;
+
+  if (combined.length === 0) {
+    feedEl.innerHTML = '<div class="muted-note">GLOBAL BGP NOMINAL · CLICK DRILL TO SIMULATE CUT</div>';
+    return;
+  }
+
+  feedEl.innerHTML = combined
+    .slice(0, 8)
+    .map((o) => {
+      const isCrit = o.level === 'critical';
+      return `
+        <div class="outage-item ${isCrit ? 'crit' : ''}" data-lat="${o.lat}" data-lon="${o.lon}">
+          <span class="outage-name">${o.entityName}</span>
+          <span class="outage-badge ${isCrit ? '' : 'warn'}">${isCrit ? 'CUT' : 'DEG'}</span>
+        </div>`;
+    })
+    .join('');
+
+  feedEl.querySelectorAll('.outage-item').forEach((row) => {
+    row.addEventListener('click', () => {
+      const lat = parseFloat(row.dataset.lat);
+      const lon = parseFloat(row.dataset.lon);
+      if (state.closeupActive) closeupMap.flyTo(lat, lon, 11);
+      else globe.flyTo(lat, lon, 1.9);
+      openTargetDossier(lat, lon);
+    });
+  });
+}
+
+document.getElementById('btn-blackout-drill')?.addEventListener('click', (e) => {
+  state.blackoutDrill = !state.blackoutDrill;
+  e.currentTarget.classList.toggle('active', state.blackoutDrill);
+  e.currentTarget.textContent = state.blackoutDrill ? 'STOP DRILL' : 'DRILL';
+  applyCyberNetworkState();
+  if (state.blackoutDrill && !state.closeupActive) {
+    globe.flyTo(30.04, 31.24, 2.25);
+  }
+});
 
 async function syncDvrSnapshotIfNeeded() {
   if (!state.dvrMode || !state.backendOnline) return;
@@ -913,6 +1000,7 @@ graphModalEl.addEventListener('click', (e) => {
 
 // Boot Sequence
 applyUiSettings();
+applyCyberNetworkState();
 initOrbitalCatalog();
 syncAllFeeds();
 simulationTick();

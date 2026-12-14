@@ -125,6 +125,10 @@
               <span id="count-firms" class="layer-count">0</span>
             </label>
             <label class="layer-toggle">
+              <span class="layer-left"><input type="checkbox" data-layer="digitalNet" checked /> Digital Backbone</span>
+              <span id="count-digitalnet" class="layer-count">25</span>
+            </label>
+            <label class="layer-toggle">
               <span class="layer-left"><input type="checkbox" data-layer="ioda" checked /> IODA Net Outages</span>
               <span id="count-ioda" class="layer-count">0</span>
             </label>
@@ -140,6 +144,16 @@
               <span class="layer-left"><input type="checkbox" data-layer="graticule" checked /> Lat/Lon Graticule</span>
               <span class="layer-count">30°</span>
             </label>
+          </div>
+        </section>
+
+        <section>
+          <div class="rail-section-title">
+            <span>LIVE DIGITAL BLACKOUTS</span>
+            <button id="btn-blackout-drill" class="btn-mini" title="Simulate a live cascading Subsea Cable Cut & BGP Blackout">DRILL</button>
+          </div>
+          <div id="cyber-outage-feed" class="outage-feed mono">
+            <div class="muted-note">Monitoring Georgia Tech IODA v2 BGP / Ping...</div>
           </div>
         </section>
 
@@ -179,6 +193,7 @@
           <div id="feed-status-box" class="telemetry-box mono">
             <div class="telemetry-row"><span>ADS-B ANOM</span><span id="stat-adsb-anom">0</span></div>
             <div class="telemetry-row"><span>DARK SHIPS</span><span id="stat-dark-ships">0</span></div>
+            <div class="telemetry-row"><span>SEVERED LINKS</span><span id="stat-severed-links">0</span></div>
             <div class="telemetry-row"><span>SWPC SCALE</span><span id="stat-swpc-scale">--</span></div>
           </div>
         </section>

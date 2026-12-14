@@ -1411,3 +1411,55 @@ body[data-anim='on'] .uav-lock-box {
     display: none;
   }
 }
+
+/* Live Digital Blackout Feed in Left Rail */
+.outage-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 128px;
+  overflow-y: auto;
+}
+
+.outage-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--warn);
+  border-radius: 3px;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.outage-item.crit {
+  border-left-color: #ff2a42;
+}
+
+.outage-item:hover {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+}
+
+.outage-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.outage-badge {
+  font-size: 9px;
+  font-weight: 700;
+  color: #ff2a42;
+  flex-shrink: 0;
+}
+
+.outage-badge.warn {
+  color: var(--warn);
+}
